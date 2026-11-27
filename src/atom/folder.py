@@ -48,6 +48,11 @@ def init_log_files(path: str | Path, log_name: str = "log.txt") -> list[Path]:
 #   <utc timestamp>  RESET      database rebuilt from scratch
 #   <utc timestamp>  DONE       mode=...  processed=...  failed=...  rows=...
 # A RESET line forgets every PROCESSED line written before it.
+#
+# data/custom/log.txt (written by src.api.main.fetch_open_tenders and src.api.main.fetch_avis):
+#   <utc timestamp>  FAILED       <avis uuid>  <error>
+#   <utc timestamp>  OPEN_SEARCH  criteria=<json>  found=N  fetched=N  failed=N  capped=True|False  file=<name>
+#   <utc timestamp>  AVIS         <avis uuid>  numero=...  sections=<a,b,...>  file=<name>
 
 
 def _now() -> str:
