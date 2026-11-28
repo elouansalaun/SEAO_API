@@ -1,98 +1,135 @@
-# SEAO_API
+# seao-api
 
-## OPENDATA ATOM FEED
+[![PyPI](https://img.shields.io/pypi/v/seao-api)](https://pypi.org/project/seao-api/)
+[![Python](https://img.shields.io/pypi/pyversions/seao-api)](https://pypi.org/project/seao-api/)
+[![CI](https://github.com/elouansalaun/SEAO_API/actions/workflows/ci.yml/badge.svg)](https://github.com/elouansalaun/SEAO_API/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/elouansalaun/SEAO_API/blob/main/LICENSE)
 
-The `src/atom` package downloads the weekly open data files published by SEAO (Québec's public procurement system) and stores them in one local Parquet database.
+**Python access to [SEAO](https://seao.gouv.qc.ca), Québec's public procurement system**
+(*Système électronique d'appel d'offres*): open tenders, notice details, bids,
+awarded contracts and the full open-data history, as pandas DataFrames and
+Parquet files.
 
-### Data source
+> [!IMPORTANT]
+> **Unofficial project**, not affiliated with or endorsed by the Gouvernement du
+> Québec. The live API it uses is undocumented and can change without notice.
+> SEAO is a public service: keep the default rate limit and read the
+> [legal notice and responsible-use rules](https://github.com/elouansalaun/SEAO_API/blob/main/docs/legal.md)
+> before running anything at scale.
 
-SEAO publishes one JSON file per week on open.canada.ca. The files are listed in this Atom feed:
+## Features
 
-```
-https://open.canada.ca/data/en/feeds/dataset/d23b2e02-085d-43e5-9e6e-e1d558ebfdd5.atom
-```
+- **Live SEAO data**: search open tenders by keyword, region, category,
+  buyer or date, and fetch everything SEAO shows about any notice
+  (description, documents list, addenda, bids received, contracts awarded,
+  final amount paid).
+- **Open-data history**: download SEAO's weekly OCDS files into one local
+  Parquet database, kept up to date incrementally.
+- **Filtering**: query nested OCDS fields with simple keywords
+  (`title_contains=`, `buyer_contains=`, `award_amount_min=`, ...), with no
+  JSON parsing to write.
+- **Detailed databases**: filter the history, then fetch the full detail of
+  every matching notice.
+- **In memory or on disk**: each `fetch_*` function returns a DataFrame and
+  writes nothing; each `save_*` function writes Parquet files and a log.
+- **Polite by default**: one shared rate limit (2 requests/s), retries with
+  backoff on HTTP 429, and an honest User-Agent.
+- **Command line**: `seao open`, `seao avis`, `seao opendata`,
+  `seao detailed`, `seao paths`.
 
-Each file is an [OCDS](https://standard.open-contracting.org/) release package, `{"publishedDate": ..., "releases": [...]}`. Some details of the feed shape how the code works:
-
-- Titles use two forms: `week_YYYYMMDD_YYYYMMDD.json` and `weekly_YYYYMMDD_YYYYMMDD.json`. Entries with any other title are ignored.
-- The same title can appear more than once, for example a mid-week snapshot followed by a complete one. Each file is therefore identified by its CKAN **resource id**, not by its title.
-- The feed links to the CKAN resource API, not to the file. The real download URL is read from the API response.
-
-### Usage
+## Install
 
 ```bash
-pip install requests pandas numpy pyarrow
-python main.py
+pip install seao-api
 ```
 
-`main.py` calls `build_or_update("./")`:
+Python 3.10+. Installs the `seao_api` package and the `seao` command.
 
-- If `data/opendata/opendata.parquet` does not exist, the database is **built** from every weekly file in the feed.
-- If it already exists, the database is **updated** with only the files that have not been processed yet.
+## Quickstart
 
-The same command is used for the first build and for every later refresh.
+```python
+import seao_api as seao
 
-### Folder layout
+seao.log_to_console()                                    # optional: show progress
 
+# What is open now in Montréal? (one search request, nothing written)
+df = seao.fetch_open_tenders(regions=[6], details=False)
+print(df[["numero", "titre", "nomDonneurOuvrage", "dateFermetureUtc"]])
+
+# Everything about one notice (UUID from the notice URL's ItemId=...)
+one = seao.decode_json(seao.fetch_avis("ef852c0d-e273-4d40-9119-68e1847e020a"))
+one.at[0, "consulter"]["avisResumeInformation"]["datePublicationUtc"]
+
+# Save a detailed search as Parquet: ./seao_data/open_tender_cyber.parquet
+seao.save_open_tenders(any_words=["cybersécurité", "SIEM"], suffix="cyber")
+
+# Open-data history: build once (long), then update incrementally
+seao.build_or_update()
+rows = seao.read_opendata(["ocid", "date", "buyer", "tender", "awards"])
+hits = seao.filter_tenders(rows, title_contains="déneigement", buyer_contains="laval")
+
+# Full detail (bids, contracts, final amounts) of every matching notice
+seao.save_filtered_avis(hits, suffix="deneigement_laval")
 ```
-data/                      (git-ignored)
-├── custom/
-│   └── log.txt
-└── opendata/
-    ├── opendata.parquet   the database
-    └── log.txt            processing log
+
+From the terminal:
+
+```bash
+seao open regions=6 details=false --no-save        # print open tenders in Montréal
+seao open regIds=6,13 catIds=43 suffix=mtl          # save them with full details
+seao avis ef852c0d-e273-4d40-9119-68e1847e020a      # save one notice
+seao opendata                                       # build or update the history
+seao detailed title_contains=véhicule buyer_contains=montreal suffix=vehicules_mtl
+seao paths                                          # where files are written
 ```
 
-### Modules
+## Where files go
 
-| File | Role |
-|---|---|
-| [src/atom/fetch.py](src/atom/fetch.py) | Parses the Atom feed into `FeedEntry` objects (title, resource id, API URL, week start/end), sorted oldest week first. Resolves each entry's download URL through the CKAN API and streams the file to disk as `<resource_id>.json`. |
-| [src/atom/folder.py](src/atom/folder.py) | Creates the `data/` folders and log files, and provides the log helpers (`append_log`, `read_processed`). |
-| [src/atom/init_db.py](src/atom/init_db.py) | Converts JSON to Arrow tables, merges them into the Parquet file, and contains the batch pipeline (`process_entries`) and the full build (`init_db`). |
-| [src/atom/update_db.py](src/atom/update_db.py) | Incremental update: processes only the feed entries whose resource id is not marked `PROCESSED` in the log. |
-| [src/atom/main.py](src/atom/main.py) | `build_or_update()`: creates the folders, then chooses between `init_db` and `update_db`. |
-
-### Database schema (`opendata.parquet`)
-
-Each OCDS release becomes one row. The table is compressed with zstd.
-
-| Column | Type | Content |
+| What | Default location | Change it with |
 |---|---|---|
-| `ocid`, `id`, `date`, `language`, `initiationType` | string | Copied as is |
-| `tag` | list of strings | Release tags |
-| `parties`, `buyer`, `tender`, `bids`, `awards`, `contracts`, `relatedProcesses` | string (JSON) | Nested OCDS objects, serialized as JSON text |
-| `extra` | string (JSON) | Any other top-level key of the release |
-| `source_file` | string | Title of the weekly file the row comes from |
-| `source_resource_id` | string | Resource id of that file |
-| `source_published` | timestamp (UTC) | That file's `publishedDate` |
+| Results (`open_tender*.parquet`, `<uuid>*.parquet`, `filtered_avis*.parquet`) | `./seao_data/` in the current folder | `output_dir=`, `SEAO_OUTPUT_DIR`, `--output-dir` |
+| Open-data database (several hundred MB, growing) | per-user data folder, e.g. `~/Library/Application Support/seao_api/opendata` | `opendata_dir=`, `SEAO_OPENDATA_DIR`, `--opendata-dir` |
 
-**Deduplication:** a release is identified by `(ocid, id)`. When the same release appears in several weekly files, the row from the file with the latest `source_published` is kept. On a tie, the most recently processed file wins.
+To keep everything inside your project, call
+`seao.configure(data_dir="./seao_data")` or set `SEAO_DATA_DIR=./seao_data`.
+The first database build warns you where it is stored. Details:
+[Configuration](https://github.com/elouansalaun/SEAO_API/blob/main/docs/configuration.md).
 
-### How processing works
+## Documentation
 
-1. The feed is read and the entries to process are selected: all of them for a build, or the ones not yet `PROCESSED` for an update.
-2. Entries are handled in batches of 20 (`batch_size`). For each file:
-   - it is downloaded into a temporary staging folder inside `data/opendata/`,
-   - its releases are converted to an Arrow table and written as a staged Parquet file,
-   - the JSON file is deleted right away to save disk space.
-3. After each batch, the staged files are merged into `opendata.parquet`:
-   - only the key columns of every input are loaded, to decide which row wins for each `(ocid, id)`,
-   - all inputs are then read in batches of 50,000 rows and only the winning rows are written to a temporary file,
-   - the temporary file replaces the database with `os.replace`, so the database is never half-written and never fully loaded in memory.
-4. The files of the batch are logged as `PROCESSED`.
+- [Getting started](https://github.com/elouansalaun/SEAO_API/blob/main/docs/getting-started.md)
+- [Configuration](https://github.com/elouansalaun/SEAO_API/blob/main/docs/configuration.md): folders, environment variables, rate limit, logging
+- [Command line](https://github.com/elouansalaun/SEAO_API/blob/main/docs/cli.md)
+- Guides: [live data](https://github.com/elouansalaun/SEAO_API/blob/main/docs/guides/live-data.md),
+  [open-data database](https://github.com/elouansalaun/SEAO_API/blob/main/docs/guides/opendata.md),
+  [filtering](https://github.com/elouansalaun/SEAO_API/blob/main/docs/guides/filtering.md),
+  [detailed databases](https://github.com/elouansalaun/SEAO_API/blob/main/docs/guides/detailed-databases.md)
+- Reference: [files and logs](https://github.com/elouansalaun/SEAO_API/blob/main/docs/reference/files.md),
+  [open-data structure](https://github.com/elouansalaun/SEAO_API/blob/main/docs/reference/opendata-structure.md),
+  [notice structure](https://github.com/elouansalaun/SEAO_API/blob/main/docs/reference/notice-structure.md),
+  [search API and code lists](https://github.com/elouansalaun/SEAO_API/blob/main/docs/reference/search-api.md)
+- [Examples](https://github.com/elouansalaun/SEAO_API/tree/main/examples)
+- [Legal notice and responsible use](https://github.com/elouansalaun/SEAO_API/blob/main/docs/legal.md)
 
-An interrupted run keeps everything merged so far. A file that fails (network error, bad JSON, etc.) is logged as `FAILED` and the run continues. Failed files are retried on the next run because they are not marked `PROCESSED`.
+## Data sources and licences
 
-### Log format (`data/opendata/log.txt`)
+| Source | Used by | Terms |
+|---|---|---|
+| SEAO weekly open data ([open.canada.ca](https://open.canada.ca/data/en/dataset/d23b2e02-085d-43e5-9e6e-e1d558ebfdd5) / Données Québec) | `build_or_update`, `read_opendata` | [CC BY 4.0 (Québec)](https://www.donneesquebec.ca/fr/licence/): credit the source when you reuse it |
+| SEAO's website API (`api.seao.gouv.qc.ca`) | `fetch_*`, `save_*`, clients | SEAO's terms of use; check them before redistributing |
 
-The first line is `Created: <timestamp>`. Each following line is a tab-separated event:
+Notice details contain names, phone numbers and e-mail addresses of
+public-body and supplier staff. Do not republish them, and do not use them
+for unsolicited messages: see the
+[legal notice](https://github.com/elouansalaun/SEAO_API/blob/main/docs/legal.md#5-personal-information).
 
-```
-<utc timestamp>  PROCESSED  <resource_id>  <file title>  <n releases>
-<utc timestamp>  FAILED     <resource_id>  <file title>  <error>
-<utc timestamp>  RESET      database rebuilt from scratch
-<utc timestamp>  DONE       mode=init|update  processed=N  failed=N  rows=N
-```
+## Contributing
 
-A full build first writes a `RESET` line. `PROCESSED` lines written before it are then ignored, so deleting `opendata.parquet` and running `main.py` again rebuilds the database from every file.
+Issues and pull requests are welcome: see
+[CONTRIBUTING.md](https://github.com/elouansalaun/SEAO_API/blob/main/CONTRIBUTING.md).
+The test suite runs offline (`pip install -e ".[dev]" && pytest`).
+
+## License
+
+The code is under the [MIT License](https://github.com/elouansalaun/SEAO_API/blob/main/LICENSE).
+Data downloaded with it keeps its own terms (see above).
