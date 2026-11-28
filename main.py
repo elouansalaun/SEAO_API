@@ -34,6 +34,28 @@ if __name__ == "__main__":
             sys.exit(1)
         fetch_avis(sys.argv[2], DATABASE_PATH, suffix=opts.get("suffix"))
 
+    # python main.py detaileddb <filter key=value ...> [suffix=x] [delay=1] [match=all|any] [source=path]
+    #   -> filter data/opendata/opendata.parquet with filter_tenders, fetch every matching
+    #      notice from the avis API (1 s between notices) -> data/custom/filtered_avis[_x].parquet
+    #   python main.py detaileddb title_contains=véhicule,voiture,moto,pickup \
+    #       'title_regex=(?i)^(?!.*(?:pièce|accessoire|location|pneu|roue|batterie|huile|lubrifiant)).*$' \
+    #       buyer_contains=montreal procurement_method=open main_category=goods suffix=vehicules_mtl
+    #   Put regexes in SINGLE quotes: in double quotes zsh/bash history expansion rewrites "!".
+    elif len(sys.argv) > 1 and sys.argv[1] == "detaileddb":
+        from src.database.main import fetch_filtered_avis, parse_filter_cli
+        try:
+            filters, opts = parse_filter_cli(sys.argv[2:])
+        except ValueError as exc:
+            print(exc)
+            sys.exit(1)
+        if not filters:
+            print("Give at least one filter, e.g. title_contains=véhicule buyer_contains=montreal")
+            sys.exit(1)
+        fetch_filtered_avis(
+            opts.get("source"), match=opts.get("match", "all"), base_path=DATABASE_PATH,
+            suffix=opts.get("suffix"), delay=opts.get("delay", 1.0), **filters,
+        )
+
     elif len(sys.argv) > 1 and sys.argv[1] == "opendata":
         from src.atom.main import build_or_update
             
@@ -41,5 +63,6 @@ if __name__ == "__main__":
             
 
     else:
-        print("Usage: python main.py opendata | open [key=value ...] | avis <uuid|url> [suffix=...]")
+        print("Usage: python main.py opendata | open [key=value ...] | avis <uuid|url> [suffix=...]"
+              " | detaileddb <filter key=value ...> [suffix=...] [delay=1]")
         sys.exit(1)

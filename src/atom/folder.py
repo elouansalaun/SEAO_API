@@ -53,6 +53,9 @@ def init_log_files(path: str | Path, log_name: str = "log.txt") -> list[Path]:
 #   <utc timestamp>  FAILED       <avis uuid>  <error>
 #   <utc timestamp>  OPEN_SEARCH  criteria=<json>  found=N  fetched=N  failed=N  capped=True|False  file=<name>
 #   <utc timestamp>  AVIS         <avis uuid>  numero=...  sections=<a,b,...>  file=<name>
+#
+# data/custom/log.txt (written by src.database.main.fetch_filtered_avis):
+#   <utc timestamp>  FILTER_AVIS  filters=<json>  match=...  rows=N  avis=N  fetched=N  failed=N  interrupted=...  duration=...  file=<name>
 
 
 def _now() -> str:

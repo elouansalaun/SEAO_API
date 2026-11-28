@@ -246,6 +246,27 @@ def _jsonable(value: Any) -> Any:
         return [_jsonable(v) for v in value]
     return value
 
+AVIS_IDENTITY_FIELDS = (
+    "id", "numero", "titre", "typeAvisId", "statutAvisId",
+    "nomOrganisation", "isArchive", "isContrat",
+)
+
+
+def avis_record(uuid: str, avis: dict[str, Any], sections: Any = AVIS_SECTIONS) -> dict[str, Any]:
+    """One Parquet row from a ``get_avis_full`` result: ``uuid``, the main
+    identity fields, ``type_avis`` / ``statut`` labels, and one JSON text
+    column per section in ``sections`` (null when the notice has none)."""
+    ident = avis.get("identite") or {}
+    return {
+        "uuid": uuid,
+        **{k: ident.get(k) for k in AVIS_IDENTITY_FIELDS},
+        "type_avis": (ident.get("type") or {}).get("descriptionFr"),
+        "statut": (ident.get("statut") or {}).get("descriptionFr"),
+        **{s: (json.dumps(avis[s], ensure_ascii=False) if avis.get(s) is not None else None)
+           for s in sections},
+    }
+
+
 def fetch_avis(
     avis_id: str,
     base_path: str | Path = DATABASE_PATH,
@@ -299,20 +320,9 @@ def fetch_avis(
         append_log(log_path, "FAILED", uuid, f"{type(exc).__name__}: {exc}")
         raise
 
-    ident = avis.get("identite") or {}
     sections = [k for k in avis if k != "uuid"]
-    record: dict[str, Any] = {
-        "uuid": uuid,
-        **{k: ident.get(k) for k in (
-            "id", "numero", "titre", "typeAvisId", "statutAvisId",
-            "nomOrganisation", "isArchive", "isContrat",
-        )},
-        "type_avis": (ident.get("type") or {}).get("descriptionFr"),
-        "statut": (ident.get("statut") or {}).get("descriptionFr"),
-        **{s: (json.dumps(avis[s], ensure_ascii=False) if avis[s] is not None else None)
-           for s in sections},
-        "fetched_at": pd.Timestamp(datetime.now(tz=timezone.utc)),
-    }
+    record = avis_record(uuid, avis, sections)
+    record["fetched_at"] = pd.Timestamp(datetime.now(tz=timezone.utc))
 
     df = pd.DataFrame([record])
     tmp_path = out_path.with_suffix(".parquet.tmp")
